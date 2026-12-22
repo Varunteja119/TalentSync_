@@ -116,22 +116,13 @@ def _split_bullets(text):
     if not text:
         return []
 
-    if "\n" in text or "\r" in text or "•" in text:
-        lines = re.split(r"[\n\r]+", text)
-        bullets = []
-        for line in lines:
-            cleaned = re.sub(r"^[\-•\*\s]+", "", line).strip()
-            if cleaned:
-                bullets.append(cleaned)
-        return bullets
-
-    parts = re.split(r"\s*[;|]\s*|\s*\u2022\s*", text)
-    bullets = [p.strip(" -") for p in parts if p.strip(" -")]
-    if not bullets:
-        return []
-    if len(bullets) == 1:
-        return bullets
-    return bullets
+    # One achievement per explicit bullet/newline. Semicolons and pipes
+    # can be part of an achievement and must not split it into fake bullets.
+    return [
+        line.strip().lstrip("-•* ").strip()
+        for line in re.split(r"[\n\r]+|•", text)
+        if line.strip().lstrip("-•* ").strip()
+    ]
 
 
 def _add_heading(doc, text):

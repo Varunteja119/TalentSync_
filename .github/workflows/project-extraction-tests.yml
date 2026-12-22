@@ -16,7 +16,9 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Install regression test dependencies
+        run: python -m pip install pytest python-docx "PyMuPDF>=1.24.11,<2" Pillow numpy scikit-learn requests
       - name: Compile Python files
         run: python -m compileall -q .
       - name: Run project extraction tests
-        run: python -m unittest discover -s tests -p "test_*.py" -v
+        run: python -m pytest -q tests

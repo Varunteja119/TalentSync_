@@ -372,7 +372,11 @@ def match_roles(candidate_skills, candidate_roles=None, candidate_tools=None, ca
     recommendations = []
     # Same normalisation as compute_skill_overlap, so the matched-skill lists shown to the user
     # agree with the overlap ratio they sit next to.
-    candidate_keys = {_skill_key(s) for s in candidate_skills}
+    # Tool names are also requirements in role profiles (e.g. Docker,
+    # Python, Excel). Classification into a separate resume field must not
+    # make a candidate lose credit for those verified competencies.
+    candidate_competencies = list(candidate_skills or []) + list(candidate_tools or [])
+    candidate_keys = {_skill_key(s) for s in candidate_competencies}
 
     candidate_text = _build_candidate_text(candidate_skills, candidate_roles, candidate_tools)
     candidate_embedding = _get_model().encode(candidate_text)
@@ -388,7 +392,7 @@ def match_roles(candidate_skills, candidate_roles=None, candidate_tools=None, ca
             candidate_embedding=candidate_embedding
         )
 
-        skill_overlap = compute_skill_overlap(candidate_skills, role_profile)
+        skill_overlap = compute_skill_overlap(candidate_competencies, role_profile)
 
         role_bonus = compute_role_match_bonus(candidate_skills, candidate_roles, role_name)
 
@@ -414,9 +418,9 @@ def match_roles(candidate_skills, candidate_roles=None, candidate_tools=None, ca
             "fit_label": fit_label,
             "job_links": job_links,
             "core_matched": len(candidate_keys & {_skill_key(s) for s in role_profile["core_skills"]}),
-            "core_total": len(role_profile["core_skills"]),
+            "core_total": len({_skill_key(s) for s in role_profile["core_skills"]}),
             "optional_matched": len(candidate_keys & {_skill_key(s) for s in role_profile.get("optional_skills", [])}),
-            "optional_total": len(role_profile.get("optional_skills", [])),
+            "optional_total": len({_skill_key(s) for s in role_profile.get("optional_skills", [])}),
             "matched_core_skills": sorted(candidate_keys & {_skill_key(s) for s in role_profile["core_skills"]}),
             "matched_optional_skills": sorted(candidate_keys & {_skill_key(s) for s in role_profile.get("optional_skills", [])})
         })

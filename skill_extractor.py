@@ -605,7 +605,7 @@ def _merge_entity_lists(*entity_sets):
     """Merge categories deterministically while preserving open-vocabulary terms."""
     return {
         category: sorted({
-            re.sub(r"\\s+", " ", str(value)).strip().lower()
+            re.sub(r"\s+", " ", str(value)).strip().lower()
             for entities in entity_sets
             for value in (entities.get(category, []) or [])
             if str(value).strip()

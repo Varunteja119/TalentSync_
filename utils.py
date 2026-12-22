@@ -363,8 +363,6 @@ def _extract_experience_from_lines(lines):
                     desc_entries.append((candidate, is_bullet))
                     consumed_indices.add(scan_idx)
                     scan_idx += 1
-                    if sum(len(p) for p, _ in desc_entries) > 800:
-                        break
 
                 # Join distinct bullets with a newline (so downstream
                 # consumers like resume_generator.py's _split_bullets can
@@ -519,140 +517,179 @@ def _extract_structured_education(edu_lines):
 
 
 
+_PROJECT_SECTIONS = {
+    "project", "projects", "personal projects", "academic projects",
+    "selected projects", "relevant projects", "technical projects",
+    "professional projects", "research projects", "key projects",
+    "projects & research", "projects and research",
+}
+_PROJECT_BOUNDARIES = {
+    *[key.lower() for key in ALL_SECTION_KEYS if key != "PROJECT"],
+    "technical skills", "technical skill", "technical skills & certifications",
+    "technical skills and certifications", "skills & certifications",
+    "skills and certifications", "certifications", "certifications & specialized training",
+    "additional information", "achievements", "awards", "languages", "interests",
+    "publications", "references", "internships", "internship", "training",
+    "volunteering", "professional development", "extracurricular activities",
+}
+_PROJECT_BULLET = re.compile(r"^\s*(?:[•●○▪▫◦‣⁃∙·◾➢➤✓✔*\-\uf0b7\uf0a7\uf0d8]|\d+[.)](?=\s))\s*")
+_PROJECT_ACTION = re.compile(
+    r"^(?:analy[sz]ed|developed|built|created|implemented|designed|derived|worked|used|"
+    r"responsible|involved|studied|led|managed|achieved|engineered|integrated|deployed|"
+    r"trained|evaluated|optimized|improved|automated|completed|conducted|wrote|"
+    r"processed|performed|delivered|generated|configured|tested|constructed|"
+    r"maintained|researched|modeled|modelled|reduced|increased|joined|calculated)\b", re.I
+)
+_PROJECT_CONNECTOR = re.compile(r"^(?:and|or|for|of|with|using|based|in|on|from|to|their|its|the|by|which|that)\b", re.I)
+_PROJECT_DATE = re.compile(
+    r"\b((?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+|(?:0?[1-9]|1[0-2])/)?(?:19|20)\d{2})"
+    r"\s*(?:[-–—]|\bto\b)\s*"
+    r"((?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+|(?:0?[1-9]|1[0-2])/)?(?:19|20)\d{2}|Present|Current)\s*$", re.I,
+)
+_PROJECT_TECH = re.compile(r"^(?:Technologies|Technology|Tech(?:nology)? Stack|Tech|Stack|Tools(?: Used)?)\s*:\s*(.*)$", re.I)
+_PROJECT_TOOLS = [
+    "ERDAS Imagine", "ArcGIS", "QGIS", "Landsat", "AutoCAD", "STAAD Pro", "STAAD-Pro",
+    "Primavera P6", "MS Office", "Microsoft Excel", "MS Excel", "Power BI", "Tableau",
+    "Python", "Java", "SQL", "R", "TensorFlow", "Scikit-learn", "FastAPI", "Streamlit",
+    "GitHub Actions", "PostgreSQL", "Celery", "Redis", "ChromaDB", "Mistral",
+    "Google Cloud", "AWS", "Docker", "Jira", "Confluence", "Visio", "DuckDB",
+    "XGBoost", "Groq", "spaCy", "SBERT", "MiniLM", "DAX", "SentenceTransformers",
+    "React", "TypeScript", "JavaScript", "Render", "Vercel", "LangChain", "LangGraph",
+    "PyTorch", "pandas", "NumPy", "Playwright", "Kubernetes", "MongoDB", "MySQL",
+]
+
+
+def _project_section_key(line):
+    return re.sub(r"\s+", " ", line.strip().rstrip(":").strip()).casefold()
+
+
+def _project_title_case(line):
+    words = re.findall(r"[A-Za-z][A-Za-z0-9]*", line)
+    meaningful = [w for w in words if w.casefold() not in {
+        "a", "an", "the", "and", "of", "or", "for", "in", "on", "to", "with", "by",
+    }]
+    return bool(meaningful) and sum(w[0].isupper() for w in meaningful) / len(meaningful) >= .75
+
+
+def _project_sentence_end(line):
+    return bool(re.search(r"[.!?][\s\"')\]]*$", line))
+
+
 def extract_projects(text):
-    """Extract project titles, descriptions, dates, and technologies from resume text."""
+    """Extract explicit project sections, joining visual line wraps into achievements."""
     lines = _clean_lines(text or "")
-    section_titles = {"PROJECT", "PROJECTS", "PERSONAL PROJECTS", "ACADEMIC PROJECTS"}
-    start = None
-    for index, line in enumerate(lines):
-        if line.strip().rstrip(":").strip().upper() in section_titles:
-            start = index + 1
-            break
-    if start is None:
-        return []
-
-    end = len(lines)
-    boundary_keys = [key for key in ALL_SECTION_KEYS if key not in {"PROJECT", "PROJECTS"}]
-    boundary_keys += ["TECHNICAL SKILLS", "TECHNICAL SKILL", "ADDITIONAL INFORMATION",
-                      "CERTIFICATIONS", "ACHIEVEMENTS", "LANGUAGES", "CERTIFICATIONS & SPECIALIZED TRAINING"]
-    for index in range(start, len(lines)):
-        line = lines[index]
-        if len(line.split()) <= 5 and any(
-            re.search(rf"\b{re.escape(key)}S?\b", line.upper())
-            for key in boundary_keys
-        ):
-            end = index
-            break
-
-    section_lines = lines[start:end]
-    bullet_pattern = r"^\s*[•●○▪▫◦‣⁃∙·◾➢➤✓✔*\-\uf0b7\uf0a7\uf0d8]\s*"
-    date_range = re.compile(
-        r"\b((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s*\d{4})\s*[-–—to]+\s*((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s*\d{4}|Present|Current)\b",
-        re.I,
-    )
-    # PDF extraction often splits a long project heading and its date across
-    # adjacent lines. Join that heading before parsing so the date isn't mistaken
-    # for the project name and the first title line isn't lost.
-    prepared = []
-    for line in section_lines:
-        if date_range.search(line) and prepared:
-            previous = prepared[-1]
-            if not re.match(bullet_pattern, previous) and not re.match(bullet_pattern, line):
-                # A long project title may wrap across two lines before its date.
-                # If the previous line looks like a continuation ("For The Past..."),
-                # join both title fragments before attaching the date.
-                if len(prepared) >= 2:
-                    before_previous = prepared[-2]
-                    continuation_start = re.match(
-                        r"^(?:for|of|and|with|using|based|in|on|from|to|their|its|the)\b",
-                        previous.strip(), re.I,
-                    )
-                    if continuation_start and not re.match(bullet_pattern, before_previous):
-                        prepared[-2] = before_previous + " " + previous + " " + line
-                        prepared.pop()
-                        continue
-                prepared[-1] = previous + " " + line
-                continue
-        prepared.append(line)
-
-    known_technologies = [
-        "ERDAS Imagine", "ArcGIS", "QGIS", "Landsat", "AutoCAD", "STAAD Pro",
-        "STAAD-Pro", "Primavera P6", "MS Office", "Microsoft Excel", "MS Excel",
-        "Power BI", "Tableau", "Python", "Java", "SQL", "R", "TensorFlow",
-        "Scikit-learn", "FastAPI", "Streamlit", "GitHub Actions", "PostgreSQL",
-        "Celery", "Redis", "ChromaDB", "Mistral",
-        "Google Cloud", "AWS", "Docker", "Jira", "Confluence", "Visio",
-    ]
     projects, current = [], None
+    active = False
+    last_was_stack = False
 
     def finish():
         nonlocal current
-        if not current or not current["name"]:
-            current = None
+        if not current:
             return
         current["description"] = "\n".join(current["description"]).strip()
-        # Merge explicit stack labels with tool names explicitly mentioned in
-        # the description. Only emit known names that actually occur in text.
-        combined_text = current["name"] + "\n" + current["description"]
-        for technology in known_technologies:
-            if re.search(rf"(?<!\w){re.escape(technology)}(?!\w)", combined_text, re.I):
-                current["technologies"].append(technology)
-        current["technologies"] = list(dict.fromkeys(current["technologies"]))
+        combined = current["name"] + "\n" + current["description"]
+        for tool in _PROJECT_TOOLS:
+            flags = 0 if tool == "R" else re.I
+            if re.search(rf"(?<!\w){re.escape(tool)}(?!\w)", combined, flags):
+                current["technologies"].append(tool)
+        unique = {}
+        for item in current["technologies"]:
+            unique.setdefault(item.casefold(), item)
+        current["technologies"] = list(unique.values())
         projects.append(current)
         current = None
 
-    for line in prepared:
-        bullet = bool(re.match(bullet_pattern, line))
-        clean = re.sub(bullet_pattern, "", line).strip()
+    def add_description(line, new_bullet=False):
+        if not current:
+            return
+        desc = current["description"]
+        if desc and not new_bullet and not desc[-1].startswith("Project period:") and not _project_sentence_end(desc[-1]):
+            desc[-1] += " " + line
+        else:
+            desc.append(line)
+
+    def split_heading(line):
+        # Test punctuation BEFORE trimming it; a period is strong evidence of prose.
+        date = _PROJECT_DATE.search(line)
+        title = line[:date.start()].rstrip(" -–—|,.:") if date else line.strip()
+        return title, date
+
+    for i, raw in enumerate(lines):
+        key = _project_section_key(raw)
+        if key in _PROJECT_SECTIONS:
+            finish()
+            active = True
+            last_was_stack = False
+            continue
+        if key in _PROJECT_BOUNDARIES and active:
+            finish()
+            active = False
+            continue
+        if not active:
+            continue
+        bullet = bool(_PROJECT_BULLET.match(raw))
+        clean = _PROJECT_BULLET.sub("", raw).strip()
         if not clean:
             continue
-
-        tech = re.match(r"^(?:Technologies|Tech(?:nology)? Stack|Tools)\s*:\s*(.+)$", clean, re.I)
-        if tech and current:
-            current["technologies"].extend(
-                item.strip() for item in re.split(r"[,;|]", tech.group(1)) if item.strip()
-            )
+        stack = _PROJECT_TECH.match(clean)
+        if current and stack:
+            current["technologies"].extend(x.strip() for x in re.split(r"[,;|]", stack.group(1)) if x.strip())
+            last_was_stack = True
+            continue
+        if current and last_was_stack and not bullet:
+            # Wrapped comma-delimited stack; do not treat it as a heading.
+            previous = lines[i-1]
+            if previous.rstrip().endswith(","):
+                current["technologies"].extend(x.strip() for x in re.split(r"[,;|]", clean) if x.strip())
+                continue
+        last_was_stack = False
+        # Inline "Project name: Built/created..." format; do not split
+        # prose merely because a colon occurs inside a sentence.
+        inline = re.match(r"^([^:]{1,100}):\s+(.+)$", clean)
+        if inline and _PROJECT_ACTION.match(inline.group(2)) and not _PROJECT_ACTION.match(inline.group(1)):
+            finish()
+            current = {"name": inline.group(1).strip(), "description": [inline.group(2)], "technologies": []}
+            continue
+        title, date = split_heading(clean)
+        if current and date and not title and not bullet and not current["description"]:
+            current["description"].append(f"Project period: {date.group(1)} – {date.group(2)}")
+            continue
+        if bullet or _PROJECT_ACTION.match(clean):
+            add_description(clean, new_bullet=True)
             continue
 
-        # Separate the date range from the heading. Keep the period in the
-        # description as useful context because the signup form has no date field.
-        date_match = date_range.search(clean)
-        title_candidate = date_range.sub("", clean).strip(" -–—,.:")
-        first_alpha = next((char for char in title_candidate if char.isalpha()), "")
-        looks_like_heading = (
-            not bullet
-            and bool(first_alpha) and first_alpha.isupper()
-            and len(title_candidate.split()) <= 28
-            and not re.search(r"[.!?]$", title_candidate)
-            and not re.match(r"^(?:analyzed|analysed|developed|built|created|implemented|designed|derived|worked|used|responsible|involved|studied|led|managed|achieved)\b", title_candidate, re.I)
+        next_line = lines[i+1] if i+1 < len(lines) else ""
+        next_body = bool(_PROJECT_BULLET.match(next_line) or _PROJECT_ACTION.match(next_line))
+        separator = re.search(r"\s[-–—|]\s", title)
+        has_separator = bool(separator and _project_title_case(title[:separator.start()]))
+        title_case = _project_title_case(title)
+        candidate = bool(title and any(c.isalpha() for c in title) and not _project_sentence_end(title)
+                         and not _PROJECT_CONNECTOR.match(title)
+                         and not re.match(r"^(?:https?://|www\.|github\.com/)", title, re.I)
+                         and len(title.split()) <= 35)
+        incomplete = bool(current and current["description"] and not _project_sentence_end(current["description"][-1]))
+        # Capitalization alone isn't enough: "XGBoost forecaster..." or
+        # "MAE: 496.80 pickups/hour)" can be a wrapped achievement.
+        # Require a title-like shape or explicit date/separator when the
+        # previous achievement is unfinished.
+        heading = candidate and (
+            (not current and (title_case or has_separator or date or next_body))
+            or (current and (date or (has_separator and next_body)
+                             or (title_case and next_body)
+                             or (next_body and not incomplete)))
         )
-        # Tool-only lines are technologies, not project names, even when
-        # every tool starts with a capital letter (e.g. "ArcGIS, QGIS, ...").
-        technology_only_line = bool(title_candidate) and all(
-            any(re.fullmatch(re.escape(tool), part.strip(), re.I) for tool in known_technologies)
-            for part in re.split(r"[,;|]", re.sub(r"\band\b", ",", title_candidate, flags=re.I)) if part.strip()
-        )
-        # PDF text extraction wraps prose at arbitrary points. If the previous
-        # description line has no sentence-ending punctuation, a capitalized
-        # next line is usually a continuation rather than a new project title.
-        previous_sentence_incomplete = bool(
-            current and current["description"]
-            and not re.search(r"[.!?][\"')\\]]?$", current["description"][-1].strip())
-        )
-        # Only suppress a likely wrapped continuation, not every new title
-        # after a bullet whose sentence happens to omit terminal punctuation.
-        continuation_start = bool(re.match(
-            r"^(?:and|or|for|of|with|using|their|its|hotspots|satellite|imagery|indices|derived|correlation|arcgis|qgis|erdas imagine|landsat)\b",
-            title_candidate, re.I,
-        ))
-        wrapped_continuation = previous_sentence_incomplete and continuation_start and not re.search(r"[-–—:]", title_candidate)
-        if looks_like_heading and title_candidate and not technology_only_line and not wrapped_continuation:
+        if current and not current["description"] and not current["technologies"] and not heading:
+            # Heading wraps before its first bullet/date (common in PDFs).
+            current["name"] = (current["name"] + " " + title).rstrip(" .")
+            if date:
+                current["description"].append(f"Project period: {date.group(1)} – {date.group(2)}")
+        elif heading:
             finish()
-            current = {"name": title_candidate, "description": [], "technologies": []}
-            if date_match:
-                current["description"].append(f"Project period: {date_match.group(1)} – {date_match.group(2)}")
+            current = {"name": title.rstrip(" ."), "description": [], "technologies": []}
+            if date:
+                current["description"].append(f"Project period: {date.group(1)} – {date.group(2)}")
         elif current:
-            current["description"].append(clean)
+            add_description(clean)
 
     finish()
     return projects[:10]
