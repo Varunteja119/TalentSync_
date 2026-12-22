@@ -1,6 +1,7 @@
 import os
 import re
 import json
+from competency_evidence import extract_applied_competencies
 
 try:
     from groq import Groq
@@ -222,13 +223,16 @@ def _extract_section_tokens(text: str):
     section_headers = {
         "skills", "technical skills", "core competencies", "expertise", "tools",
         "technical expertise", "key skills", "areas of expertise",
+        "technical skills & certifications", "technical skills and certifications",
+        "skills & certifications", "skills and certifications",
     }
     stop_headers = {
         "experience", "professional experience", "work experience", "work history",
         "employment", "employment history", "education", "educational qualifications",
         "academic qualifications", "projects", "academic projects", "personal projects",
         "summary", "professional summary", "profile", "certifications",
-        "certifications & specialized training", "internship", "languages",
+        "certifications & specialized training", "certification", "internship", "languages",
+        "additional information", "achievements", "awards", "references",
     }
 
     def header_and_payload(line):
@@ -254,16 +258,33 @@ def _extract_section_tokens(text: str):
         "methodologies", "databases", "cloud platforms",
     }
 
+    pending = []
+    def flush_pending():
+        for part in re.split(r"[,;|•●▪▫]+", " ".join(pending)):
+            token = re.sub(r"\s+", " ", part).strip(" -:\t")
+            token = re.sub(r"^(?:and|or)\s+", "", token, flags=re.I).strip()
+            if not (2 <= len(token) <= 50):
+                continue
+            if token.lower() in category_labels or len(token.split()) > 7:
+                continue
+            if re.match(r"^(?:tools?|skills?|software|office|documentation)\s*:", token, re.I):
+                continue
+            tokens.add(token.lower())
+        pending.clear()
+
     for raw_line in lines:
         line = raw_line.strip().strip("•▪▫*- ")
         label, payload, has_colon = header_and_payload(line)
 
         if is_header(line, section_headers):
+            flush_pending()
             capture = True
             collected_lines = 0
             continue
 
-        if capture and is_header(line, stop_headers):
+        if capture and (is_header(line, stop_headers) or
+                        (has_colon and label in {"certification", "certifications", "additional information"})):
+            flush_pending()
             break
 
         # Support a section title and values on the same line, such as
@@ -277,26 +298,23 @@ def _extract_section_tokens(text: str):
             # Category labels are metadata; only the right-hand values are
             # candidate terms. Unknown colon labels are handled the same way.
             if label in category_labels or len(label.split()) <= 6:
+                flush_pending()
                 line = payload
 
         if not capture:
             continue
 
-        parts = re.split(r"[,;|•●▪▫]+", line)
-        for part in parts:
-            token = re.sub(r"\s+", " ", part).strip(" -:\t")
-            token = re.sub(r"^(?:and|or)\s+", "", token, flags=re.I).strip()
-            if not (2 <= len(token) <= 50):
-                continue
-            if token.lower() in category_labels or len(token.split()) > 7:
-                continue
-            if re.match(r"^(?:tools?|skills?|software|office|documentation)\s*:", token, re.I):
-                continue
-            tokens.add(token.lower())
-
+        # A visual PDF line may end mid-term (e.g. "Prompt" then
+        # "Engineering"). Join category values before splitting commas.
+        if pending and not any(sep in " ".join(pending) for sep in (",", ";", "|")) and not any(sep in line for sep in (",", ";", "|")):
+            # Separate one-item-per-line skill lists are not a wrapped phrase.
+            flush_pending()
+        pending.append(line)
         collected_lines += 1
-        if collected_lines >= 20:
+        if collected_lines >= 30:
             break
+
+    flush_pending()
 
     return tokens
 
@@ -351,6 +369,7 @@ def _extract_entities_fallback(text: str):
     # sections. Known tools and titles are removed from the skill category later
     # by _normalize_entity_categories, while novel methods remain available.
     found_skills.update(section_tokens)
+    found_skills.update(extract_applied_competencies(text))
     for phrase in EXPLICIT_SKILL_PHRASES:
         if _contains_term(normalized_text, phrase):
             found_skills.add(phrase)
@@ -605,7 +624,7 @@ def _merge_entity_lists(*entity_sets):
     """Merge categories deterministically while preserving open-vocabulary terms."""
     return {
         category: sorted({
-            re.sub(r"\\s+", " ", str(value)).strip().lower()
+            re.sub(r"\s+", " ", str(value)).strip().lower()
             for entities in entity_sets
             for value in (entities.get(category, []) or [])
             if str(value).strip()

@@ -5,6 +5,8 @@ import re
 import datetime
 from auth import login, signup, update_profile
 from signup_prefill import build_signup_prefill_state
+from resume_import import merge_projects, parse_uploaded_resume
+from competency_evidence import profile_matching_inputs
 import importlib
 
 # Load feature-specific modules only when their functionality is first used.
@@ -227,7 +229,8 @@ def _navigate_workspace(view_name):
 
 
 def logout_user():
-    for key in ["logged_in", "profile", "view", "workspace_nav", "username", "profile_edit_mode"]:
+    # The previous person's resume and cached recommendations must not survive logout.
+    for key in list(st.session_state.keys()):
         st.session_state.pop(key, None)
     st.session_state.logged_in = False
     st.session_state.view = "Dashboard"
@@ -316,9 +319,7 @@ def render_dashboard(profile):
     live_experience = render_experience_selector(profile, "dash")
 
     recommendation_data = safe_match_roles(
-        profile.get("skills", []),
-        profile.get("roles", []),
-        profile.get("tools", []),
+        *profile_matching_inputs(profile),
         location=profile.get("location", ""),
         experience=live_experience,
     )
@@ -343,6 +344,7 @@ def render_dashboard(profile):
 
     with left_col:
         st.markdown("### Recommended Roles")
+        st.caption("Ranking scores combine semantic similarity, core skill coverage and role alignment; they are not hiring probabilities.")
         if not recommendation_data:
             st.info(
                 "No role matches meet the current skill-fit threshold yet. "
@@ -358,7 +360,7 @@ def render_dashboard(profile):
                     st.markdown(f"**{rec['role']}**")
                     st.write(rec["fit_label"])
                 with row_2:
-                    st.metric("Score", f"{int(rec['final_score'] * 100)}%")
+                    st.metric("Ranking score", f"{rec['final_score']:.0%}")
                 st.progress(rec["final_score"])
                 st.caption(
                     f"Core matched: {rec['core_matched']}/{rec['core_total']} | "
@@ -374,6 +376,8 @@ def render_dashboard(profile):
                     st.metric("Role Bonus", f"{int(rec['role_bonus']*100)}%", delta=None)
                 if rec.get("matched_core_skills"):
                     st.write("**Matched core skills:** " + ", ".join(rec["matched_core_skills"]))
+                if rec.get("missing_core_skills"):
+                    st.write("**Core skills not yet evidenced:** " + ", ".join(rec["missing_core_skills"]))
                 if rec.get("matched_optional_skills"):
                     st.write("**Matched optional skills:** " + ", ".join(rec["matched_optional_skills"]))
                 render_live_listings(rec["role"], profile.get("location", ""), f"dash_{rec['role']}", live_experience)
@@ -422,17 +426,17 @@ def render_profile_view(profile):
             type=["pdf", "docx", "txt", "png", "jpg", "jpeg", "tif", "tiff", "webp"],
             key="profile_resume_reimport",
         )
+        replace_projects = st.checkbox(
+            "Replace existing projects with those from this resume",
+            help="Use this to remove outdated or incorrectly extracted projects. Leave unchecked to retain edits.",
+            key="replace_imported_projects",
+        )
         if st.button("Extract and add to my profile", key="profile_reimport_button"):
             if not resume_upload:
                 st.warning("Upload a resume first.")
             else:
-                import tempfile
-                extension = os.path.splitext(resume_upload.name)[1].lower()
                 try:
-                    with tempfile.NamedTemporaryFile(delete=False, suffix=extension) as tmp:
-                        tmp.write(resume_upload.getvalue())
-                        temp_path = tmp.name
-                    resume_text = extract_text(temp_path)
+                    resume_text = parse_uploaded_resume(resume_upload.name, resume_upload.getvalue(), extract_text)
                     found_projects = extract_projects(resume_text)
                     found_entities = extract_entities(resume_text) if resume_text else {"skills": [], "roles": [], "tools": []}
                     if not found_projects and not any(found_entities.get(k) for k in ("skills", "roles", "tools")):
@@ -440,15 +444,7 @@ def render_profile_view(profile):
                     else:
                         current_profile = dict(st.session_state.profile)
                         current_projects = current_profile.get("projects", []) or []
-                        projects_by_name = {
-                            str(p.get("name", p.get("title", ""))).strip().casefold(): p
-                            for p in current_projects if isinstance(p, dict) and str(p.get("name", p.get("title", ""))).strip()
-                        }
-                        for project in found_projects:
-                            key = project.get("name", "").strip().casefold()
-                            if key:
-                                projects_by_name[key] = project
-                        current_profile["projects"] = list(projects_by_name.values())
+                        current_profile["projects"] = merge_projects(current_projects, found_projects, replace_projects)
                         for category in ("skills", "roles", "tools"):
                             existing = current_profile.get(category, []) or []
                             current_profile[category] = sorted(set(
@@ -457,17 +453,15 @@ def render_profile_view(profile):
                         if update_profile(st.session_state.username, current_profile):
                             st.session_state.profile = current_profile
                             st.session_state.pop("_role_match_cache", None)
+                            for key in list(st.session_state.keys()):
+                                if key.startswith(("profile_edit_project_", "resume_project_")):
+                                    st.session_state.pop(key, None)
                             st.success(f"Imported {len(found_projects)} project(s) and refreshed skills, roles, and tools.")
                             st.rerun()
                         else:
                             st.error("Could not save the extracted information. Please log in again.")
                 except Exception as exc:
                     st.error(f"Resume import failed: {exc}")
-                finally:
-                    try:
-                        os.unlink(temp_path)
-                    except (OSError, UnboundLocalError):
-                        pass
 
         with st.form("profile_edit_form"):
             st.markdown("#### Basic Info")
@@ -741,6 +735,7 @@ def render_profile_view(profile):
 
 def render_matches_view(profile):
     st.subheader("Role Matches")
+    st.caption("Ranking scores are not percentages of job qualification. Core skills include competencies evidenced by your projects and experience.")
 
     # Experience selector runs BEFORE matching (not after, as it did
     # originally) so the chosen level can actually inform the job_links
@@ -748,9 +743,7 @@ def render_matches_view(profile):
     live_experience = render_experience_selector(profile, "match")
 
     recommendation_data = safe_match_roles(
-        profile.get("skills", []),
-        profile.get("roles", []),
-        profile.get("tools", []),
+        *profile_matching_inputs(profile),
         location=profile.get("location", ""),
         experience=live_experience,
     )
@@ -762,7 +755,7 @@ def render_matches_view(profile):
                 st.markdown(f"### {rec['role']}")
                 st.write(rec["fit_label"])
             with score_col:
-                st.metric("Fit", f"{int(rec['final_score'] * 100)}%")
+                st.metric("Ranking score", f"{rec['final_score']:.0%}")
             st.progress(rec["final_score"])
             
             # Hybrid scoring breakdown
@@ -781,6 +774,8 @@ def render_matches_view(profile):
             )
             if rec.get("matched_core_skills"):
                 st.write("**Matched core skills:** " + ", ".join(rec["matched_core_skills"]))
+            if rec.get("missing_core_skills"):
+                st.write("**Core skills not yet evidenced:** " + ", ".join(rec["missing_core_skills"]))
             if rec.get("matched_optional_skills"):
                 st.write("**Matched optional skills:** " + ", ".join(rec["matched_optional_skills"]))
             render_live_listings(rec["role"], profile.get("location", ""), f"match_{rec['role']}", live_experience)
@@ -914,10 +909,10 @@ def render_resume_tools(profile):
             st.error("Could not save projects. Please log in again and retry.")
 
     if st.button("Generate ATS Resume"):
-        file_path = "ats_resume.docx"
-        generate_resume(formatted_data, file_path)
-        with open(file_path, "rb") as f:
-            st.download_button("Download ATS Resume", f, file_name=file_path)
+        from io import BytesIO
+        buffer = BytesIO()
+        generate_resume(formatted_data, buffer)
+        st.download_button("Download ATS Resume", buffer.getvalue(), file_name="ats_resume.docx")
 
 
 # =========================
@@ -1038,24 +1033,27 @@ if not st.session_state.logged_in:
             )
 
             if uploaded_file:
-                import tempfile
                 import hashlib
 
                 resume_bytes = uploaded_file.getvalue()
-                resume_fingerprint = hashlib.sha256(resume_bytes).hexdigest()
-                is_new_resume = (
-                    st.session_state.get("_signup_processed_resume_hash") != resume_fingerprint
-                )
-
                 ext = os.path.splitext(uploaded_file.name)[1].lower()
-                with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
-                    # Streamlit reruns the script whenever a form field changes.
-                    # UploadedFile.read() advances the cursor, so later reruns can
-                    # extract from an empty file. getvalue() is stable across reruns.
-                    tmp.write(resume_bytes)
-                    path = tmp.name
-
-                text = extract_text(path)
+                resume_fingerprint = hashlib.sha256(ext.encode() + resume_bytes).hexdigest()
+                is_new_resume = (
+                    st.session_state.get("_signup_prefill_hash") != resume_fingerprint
+                    or "signup_name" not in st.session_state
+                )
+                if st.session_state.get("_signup_text_hash") != resume_fingerprint:
+                    try:
+                        text = parse_uploaded_resume(uploaded_file.name, resume_bytes, extract_text)
+                    except Exception:
+                        st.error("Could not read the resume. Try a readable PDF or DOCX.")
+                        st.stop()
+                    if not text.strip():
+                        st.warning("No readable resume text found. Try a text-based PDF or DOCX.")
+                        st.stop()
+                    st.session_state["_signup_text"] = text
+                    st.session_state["_signup_text_hash"] = resume_fingerprint
+                text = st.session_state["_signup_text"]
                 basic = extract_basic_info(text)
                 extracted_edu_exp = extract_education_experience(text)
                 extracted_projects = extract_projects(text)
@@ -1084,7 +1082,7 @@ if not st.session_state.logged_in:
                 # uploads a resume after the signup form has rendered, Streamlit keeps
                 # the old empty widget state unless we seed the keys explicitly.
                 if is_new_resume:
-                    st.session_state["_signup_processed_resume_hash"] = resume_fingerprint
+                    st.session_state["_signup_prefill_hash"] = resume_fingerprint
                     st.session_state.update(
                         build_signup_prefill_state(
                             basic,
@@ -1130,6 +1128,7 @@ if not st.session_state.logged_in:
         )
         raw_skills = st.text_area("Skills / Competencies", key="signup_skills")
         raw_tools = st.text_input("Tools / Platforms", key="signup_tools")
+        raw_roles = st.text_input("Roles held (optional, comma-separated)", key="signup_roles")
 
         st.markdown("### 🎓 Education")
         prefilled_education = extracted_edu_exp.get("education", [])
@@ -1211,35 +1210,29 @@ if not st.session_state.logged_in:
             )
             experience_list.append({"role": role, "company": company, "date": exp_date, "description": work_summary})
 
-        # Skills come from whatever the user has in the editable text box
-        # (seeded from the resume, but editable before signup).
-        # Roles/tools are kept from the full-resume extraction above, since
-        # there's no equivalent editable field for them pre-signup and a
-        # short comma-separated skills string won't contain role/tool terms.
         def parse_terms(value):
             return list(dict.fromkeys(part.strip() for part in re.split(r"[,;\n|]", value or "") if part.strip()))
 
         manual_skills = parse_terms(raw_skills)
         manual_tools = parse_terms(raw_tools)
-
-        # Let the role matcher decide which roles fit the candidate's skills.
-        signup_recommendations = safe_match_roles(
-            manual_skills, [], manual_tools, location=location
-        )
+        manual_roles = parse_terms(raw_roles)
+        profile_projects = [p for p in project_list if p["name"] or p["description"] or p["technologies"]]
+        matching_inputs = profile_matching_inputs({
+            "skills": manual_skills, "tools": manual_tools, "roles": manual_roles,
+            "summary": summary, "experience": experience_list, "projects": profile_projects,
+        })
+        signup_recommendations = safe_match_roles(*matching_inputs, location=location)
         st.markdown("### AI-recommended roles")
         if signup_recommendations:
-            st.caption("Based on your skills and tools. These are recommendations, not roles you must choose.")
+            st.caption("Ranking score is not a hiring probability. Core coverage includes skills demonstrated in your projects and experience.")
             for recommendation in signup_recommendations[:5]:
                 score = recommendation.get("final_score", 0)
-                st.write(f"**{recommendation.get('role', 'Role')}** - {score:.0%} match")
+                st.write(f"**{recommendation.get('role', 'Role')}** — {score:.0%} ranking score · "
+                         f"{recommendation['core_matched']}/{recommendation['core_total']} core skills")
         else:
-            st.info("Add or review your skills and tools above to see role recommendations.")
+            st.info("Add or review your skills, tools and experience to see role recommendations.")
 
-        entities = {
-            "skills": manual_skills,
-            "roles": [],
-            "tools": manual_tools,
-        }
+        entities = {"skills": manual_skills, "roles": manual_roles, "tools": manual_tools}
 
         # Always build profile (no conditional)
         profile = {
@@ -1252,7 +1245,7 @@ if not st.session_state.logged_in:
             "linkedin": linkedin,
             "education": education_list,
             "experience": experience_list,
-            "projects": [p for p in project_list if p["name"] or p["description"] or p["technologies"]],
+            "projects": profile_projects,
             "skills": entities["skills"],
             "roles": entities["roles"],
             "tools": entities["tools"]

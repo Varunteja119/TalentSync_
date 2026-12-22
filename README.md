@@ -40,7 +40,7 @@ This project exists to demonstrate applied NLP/ML engineering: entity extraction
 - **Phrase matching**: spaCy `PhraseMatcher` over curated vocabularies (not the built-in statistical NER component)
 - **Semantic similarity**: `sentence-transformers` (SBERT, `all-MiniLM-L6-v2`), scikit-learn cosine similarity
 - **LLM extraction**: Groq API (default model configured as `openai/gpt-oss-120b` via `GROQ_MODEL`; model name can be overridden with an environment variable)
-- **Resume parsing**: PyPDF2, PyMuPDF, pytesseract (OCR), python-docx
+- **Resume parsing**: PyMuPDF, Tesseract (OCR), python-docx
 - **Output generation**: python-docx (ATS-formatted resume export)
 - **Evaluation**: custom validation suite + weight sensitivity analysis, visualized with matplotlib
 
@@ -122,3 +122,38 @@ Open the URL shown in the terminal (`http://localhost:8501` by default).
 ---
 
 TalentSync is a working demonstration of a hybrid NLP/ML resume-matching pipeline. A fine-tuned bi-encoder was trained and benchmarked against the pretrained baseline; the evaluation is documented in [`ml/README.md`](ml/README.md).
+
+### Resume-import regression evaluation
+
+The project parser now joins visual PDF line wraps into their original achievements,
+uses exact section boundaries, and reads DOCX list formatting and table cells.
+PDF extraction uses PyMuPDF's spatial text order, with OCR applied only to pages
+without meaningful text. For image/scanned PDF support install the Tesseract
+executable (Streamlit Community Cloud installs it through `packages.txt`).
+Existing users can choose to replace previously imported projects; ordinary merging
+preserves curated descriptions and technologies.
+
+`python project_extraction_evaluation.py --baseline-file /path/to/old/utils.py`
+measures 12 synthetic regression layouts (16 labelled projects). Comparing the old
+parser (master commit `07aba56`) with the corrected parser on identical text:
+
+| Metric | Original | Corrected |
+|---|---:|---:|
+| Project-title precision | 65.0% | 100% |
+| Project-title recall | 81.25% | 100% |
+| Complete project descriptions (normalized whitespace) | 9/16 | 16/16 |
+| False project titles | 7 | 0 |
+
+These are targeted regression cases, not a representative unseen population.
+
+### Multi-label role-ranking evaluation
+
+Run `python ranking_evaluation.py` with the usual SBERT dependencies installed,
+or inspect the Role ranking evaluation GitHub Actions workflow. It compares the
+original skills-only overlap to skills-plus-tools overlap using the same
+pretrained MiniLM semantic component, fixed weights and qualification thresholds.
+It reports macro Precision@3, Recall@3, nDCG@3, Hit@3 and MRR on 12 synthetic
+profiles with fixed multiple relevant-role labels and no supplied target title.
+The results are development-benchmark metrics, not independently human-labelled
+or production performance; they are separate from the historical fine-tuning
+experiment. No model score is claimed until the evaluation actually runs.

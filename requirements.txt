@@ -10,3 +10,5 @@ Pillow
 matplotlib
 groq
 requests
+
+PyMuPDF>=1.24.11,<2
