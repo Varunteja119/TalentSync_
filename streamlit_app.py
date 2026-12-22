@@ -6,6 +6,7 @@ import datetime
 from auth import login, signup, update_profile
 from signup_prefill import build_signup_prefill_state
 from resume_import import merge_projects, parse_uploaded_resume
+from competency_evidence import profile_matching_inputs
 import importlib
 
 # Load feature-specific modules only when their functionality is first used.
@@ -318,9 +319,7 @@ def render_dashboard(profile):
     live_experience = render_experience_selector(profile, "dash")
 
     recommendation_data = safe_match_roles(
-        profile.get("skills", []),
-        profile.get("roles", []),
-        profile.get("tools", []),
+        *profile_matching_inputs(profile),
         location=profile.get("location", ""),
         experience=live_experience,
     )
@@ -345,6 +344,7 @@ def render_dashboard(profile):
 
     with left_col:
         st.markdown("### Recommended Roles")
+        st.caption("Ranking scores combine semantic similarity, core skill coverage and role alignment; they are not hiring probabilities.")
         if not recommendation_data:
             st.info(
                 "No role matches meet the current skill-fit threshold yet. "
@@ -360,7 +360,7 @@ def render_dashboard(profile):
                     st.markdown(f"**{rec['role']}**")
                     st.write(rec["fit_label"])
                 with row_2:
-                    st.metric("Score", f"{int(rec['final_score'] * 100)}%")
+                    st.metric("Ranking score", f"{rec['final_score']:.0%}")
                 st.progress(rec["final_score"])
                 st.caption(
                     f"Core matched: {rec['core_matched']}/{rec['core_total']} | "
@@ -376,6 +376,8 @@ def render_dashboard(profile):
                     st.metric("Role Bonus", f"{int(rec['role_bonus']*100)}%", delta=None)
                 if rec.get("matched_core_skills"):
                     st.write("**Matched core skills:** " + ", ".join(rec["matched_core_skills"]))
+                if rec.get("missing_core_skills"):
+                    st.write("**Core skills not yet evidenced:** " + ", ".join(rec["missing_core_skills"]))
                 if rec.get("matched_optional_skills"):
                     st.write("**Matched optional skills:** " + ", ".join(rec["matched_optional_skills"]))
                 render_live_listings(rec["role"], profile.get("location", ""), f"dash_{rec['role']}", live_experience)
@@ -733,6 +735,7 @@ def render_profile_view(profile):
 
 def render_matches_view(profile):
     st.subheader("Role Matches")
+    st.caption("Ranking scores are not percentages of job qualification. Core skills include competencies evidenced by your projects and experience.")
 
     # Experience selector runs BEFORE matching (not after, as it did
     # originally) so the chosen level can actually inform the job_links
@@ -740,9 +743,7 @@ def render_matches_view(profile):
     live_experience = render_experience_selector(profile, "match")
 
     recommendation_data = safe_match_roles(
-        profile.get("skills", []),
-        profile.get("roles", []),
-        profile.get("tools", []),
+        *profile_matching_inputs(profile),
         location=profile.get("location", ""),
         experience=live_experience,
     )
@@ -754,7 +755,7 @@ def render_matches_view(profile):
                 st.markdown(f"### {rec['role']}")
                 st.write(rec["fit_label"])
             with score_col:
-                st.metric("Fit", f"{int(rec['final_score'] * 100)}%")
+                st.metric("Ranking score", f"{rec['final_score']:.0%}")
             st.progress(rec["final_score"])
             
             # Hybrid scoring breakdown
@@ -773,6 +774,8 @@ def render_matches_view(profile):
             )
             if rec.get("matched_core_skills"):
                 st.write("**Matched core skills:** " + ", ".join(rec["matched_core_skills"]))
+            if rec.get("missing_core_skills"):
+                st.write("**Core skills not yet evidenced:** " + ", ".join(rec["missing_core_skills"]))
             if rec.get("matched_optional_skills"):
                 st.write("**Matched optional skills:** " + ", ".join(rec["matched_optional_skills"]))
             render_live_listings(rec["role"], profile.get("location", ""), f"match_{rec['role']}", live_experience)
@@ -1125,6 +1128,7 @@ if not st.session_state.logged_in:
         )
         raw_skills = st.text_area("Skills / Competencies", key="signup_skills")
         raw_tools = st.text_input("Tools / Platforms", key="signup_tools")
+        raw_roles = st.text_input("Roles held (optional, comma-separated)", key="signup_roles")
 
         st.markdown("### 🎓 Education")
         prefilled_education = extracted_edu_exp.get("education", [])
@@ -1206,35 +1210,29 @@ if not st.session_state.logged_in:
             )
             experience_list.append({"role": role, "company": company, "date": exp_date, "description": work_summary})
 
-        # Skills come from whatever the user has in the editable text box
-        # (seeded from the resume, but editable before signup).
-        # Roles/tools are kept from the full-resume extraction above, since
-        # there's no equivalent editable field for them pre-signup and a
-        # short comma-separated skills string won't contain role/tool terms.
         def parse_terms(value):
             return list(dict.fromkeys(part.strip() for part in re.split(r"[,;\n|]", value or "") if part.strip()))
 
         manual_skills = parse_terms(raw_skills)
         manual_tools = parse_terms(raw_tools)
-
-        # Let the role matcher decide which roles fit the candidate's skills.
-        signup_recommendations = safe_match_roles(
-            manual_skills, [], manual_tools, location=location
-        )
+        manual_roles = parse_terms(raw_roles)
+        profile_projects = [p for p in project_list if p["name"] or p["description"] or p["technologies"]]
+        matching_inputs = profile_matching_inputs({
+            "skills": manual_skills, "tools": manual_tools, "roles": manual_roles,
+            "summary": summary, "experience": experience_list, "projects": profile_projects,
+        })
+        signup_recommendations = safe_match_roles(*matching_inputs, location=location)
         st.markdown("### AI-recommended roles")
         if signup_recommendations:
-            st.caption("Based on your skills and tools. These are recommendations, not roles you must choose.")
+            st.caption("Ranking score is not a hiring probability. Core coverage includes skills demonstrated in your projects and experience.")
             for recommendation in signup_recommendations[:5]:
                 score = recommendation.get("final_score", 0)
-                st.write(f"**{recommendation.get('role', 'Role')}** - {score:.0%} match")
+                st.write(f"**{recommendation.get('role', 'Role')}** — {score:.0%} ranking score · "
+                         f"{recommendation['core_matched']}/{recommendation['core_total']} core skills")
         else:
-            st.info("Add or review your skills and tools above to see role recommendations.")
+            st.info("Add or review your skills, tools and experience to see role recommendations.")
 
-        entities = {
-            "skills": manual_skills,
-            "roles": [],
-            "tools": manual_tools,
-        }
+        entities = {"skills": manual_skills, "roles": manual_roles, "tools": manual_tools}
 
         # Always build profile (no conditional)
         profile = {
@@ -1247,7 +1245,7 @@ if not st.session_state.logged_in:
             "linkedin": linkedin,
             "education": education_list,
             "experience": experience_list,
-            "projects": [p for p in project_list if p["name"] or p["description"] or p["technologies"]],
+            "projects": profile_projects,
             "skills": entities["skills"],
             "roles": entities["roles"],
             "tools": entities["tools"]

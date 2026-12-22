@@ -1,5 +1,6 @@
 """Unified resume-based job discovery for TalentSync."""
 import streamlit as st
+from competency_evidence import profile_matching_inputs
 
 
 def _combined_search_links(roles, location, experience, job_redirect):
@@ -35,13 +36,14 @@ def render_jobs_for_you(profile, safe_match_roles, render_live_listings, job_red
         key="jobs_for_you_location_v2",
     ).strip() or "UAE"
 
-    if not any(profile.get(k) for k in ("skills", "roles", "tools")):
+    matching_inputs = profile_matching_inputs(profile)
+    if not any(matching_inputs):
         st.info("Add skills, tools, or target roles to your profile to get tailored job searches.")
         return
 
     with st.spinner("Matching jobs to your resume..."):
         recs = safe_match_roles(
-            profile.get("skills", []), profile.get("roles", []), profile.get("tools", []),
+            *matching_inputs,
             location=profile.get("location", ""), experience=None,
         )
     recs = [r for r in (recs or []) if str(r.get("role", "")).strip()]

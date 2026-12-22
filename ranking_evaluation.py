@@ -26,6 +26,47 @@ CASES = [
 ]
 
 
+# Artificial descriptions, independent of private resume content. Compare
+# identical profile skills/tools alone versus including explicit work evidence.
+EVIDENCE_CASES = [
+    ("appointment automation", {
+        "skills": ["LLM integration", "prompt engineering", "RAG", "Python"],
+        "tools": ["FastAPI", "Celery", "Redis"],
+        "experience": [{"role": "Generative AI Intern", "description": "Built an appointment automation platform with scheduled jobs."}],
+        "projects": [{"name": "Calendar API", "description": "Implemented internal REST APIs and created task queues."}],
+    }, ["AI Automation Engineer", "Generative AI Engineer", "LLM Application Engineer"]),
+    ("document assistant", {
+        "skills": ["RAG", "prompt engineering", "LLM integration", "semantic search"],
+        "tools": ["Python", "ChromaDB"],
+        "experience": [{"role": "Generative AI Intern", "description": "Created a document question answering assistant."}],
+    }, ["Generative AI Engineer", "LLM Application Engineer"]),
+    ("tool viewer", {
+        "skills": ["data analysis", "dashboard design"],
+        "tools": ["Excel", "SQL", "FastAPI", "Celery", "n8n"],
+        "experience": [{"role": "Data Analyst Intern", "description": "Built a dashboard consuming REST APIs."}],
+    }, ["Data Analyst", "AI Automation Engineer"]),
+]
+
+
+def evaluate_evidence():
+    import role_matcher as matcher
+    from competency_evidence import profile_matching_inputs
+    rows = []
+    for name, profile, roles in EVIDENCE_CASES:
+        baseline = matcher.match_roles(profile["skills"], [], profile["tools"])
+        updated = matcher.match_roles(*profile_matching_inputs(profile))
+        def pick(results, role):
+            for row in results:
+                if row["role"] == role:
+                    return {k: row[k] for k in ("final_score", "semantic_similarity", "skill_overlap", "role_bonus", "core_matched", "core_total")}
+            return None
+        rows.append({"case": name, "roles": {role: {
+            "skills_and_tools_only": pick(baseline, role),
+            "with_work_evidence": pick(updated, role),
+        } for role in roles}})
+    return rows
+
+
 def ranking_metrics(ranked, relevant, k=3):
     relevant = set(relevant)
     # A role can contribute at most once.
@@ -67,11 +108,12 @@ def evaluate():
             "macro_average": {k: mean(row[k] for row in rows) for k in metric_keys},
             "cases": rows,
         }
-    return {"dataset": "12 synthetic skill/tool profiles, fixed multi-label relevance", "results": all_results}
+    return {"dataset": "12 synthetic skill/tool profiles, fixed multi-label relevance", "results": all_results, "work_evidence_examples": evaluate_evidence()}
 
 
 if __name__ == "__main__":
     report = evaluate()
     with open("ranking_results.json", "w", encoding="utf-8") as out:
         json.dump(report, out, indent=2)
-    print(json.dumps({name: result["macro_average"] for name, result in report["results"].items()}, indent=2))
+    print(json.dumps({**{name: result["macro_average"] for name, result in report["results"].items()},
+                      "work_evidence_examples": report["work_evidence_examples"]}, indent=2))

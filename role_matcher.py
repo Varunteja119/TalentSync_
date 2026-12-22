@@ -82,10 +82,12 @@ def _skill_rarity_rank(candidate_skills):
 def _build_candidate_text(candidate_skills, candidate_roles, candidate_tools):
     ranked = _skill_rarity_rank(candidate_skills)
     specialization = f"This candidate specializes in {', '.join(ranked[:5])}. " if ranked else ""
+    role_context = (f"with listed experience roles such as {', '.join(candidate_roles)}, "
+                    if candidate_roles else "targeting roles such as generalist positions, ")
     return (
         f"{specialization}"
         f"A candidate with strong experience in {', '.join(ranked)}, "
-        f"targeting roles such as {', '.join(candidate_roles) if candidate_roles else 'generalist positions'}, "
+        f"{role_context}"
         f"and using tools like {', '.join(candidate_tools) if candidate_tools else 'standard tools'}, "
         f"demonstrating leadership, execution, problem-solving, and coordination."
     )
@@ -171,6 +173,20 @@ _SKILL_ALIASES = {
     "prompt engineering": "prompt engineering",
     "vector search": "vector search",
     "semantic search": "semantic search",
+    "retrieval augmented generation (rag)": "rag",
+    "natural language processing (nlp)": "natural language processing",
+    "large language model (llm) integration": "llm integration",
+    "workflow orchestration": "workflow automation",
+    "process automation": "workflow automation",
+    "automated workflows": "workflow automation",
+    "asynchronous task processing": "task automation",
+    "background task processing": "task automation",
+    "task scheduling": "task automation",
+    "rest api development": "api development",
+    "restful api development": "api development",
+    "api implementation": "api development",
+    "api design": "api development",
+    "rest api design": "api development",
 }
 
 def _skill_key(skill):
@@ -422,6 +438,7 @@ def match_roles(candidate_skills, candidate_roles=None, candidate_tools=None, ca
             "optional_matched": len(candidate_keys & {_skill_key(s) for s in role_profile.get("optional_skills", [])}),
             "optional_total": len({_skill_key(s) for s in role_profile.get("optional_skills", [])}),
             "matched_core_skills": sorted(candidate_keys & {_skill_key(s) for s in role_profile["core_skills"]}),
+            "missing_core_skills": sorted({_skill_key(s) for s in role_profile["core_skills"]} - candidate_keys),
             "matched_optional_skills": sorted(candidate_keys & {_skill_key(s) for s in role_profile.get("optional_skills", [])})
         })
 
